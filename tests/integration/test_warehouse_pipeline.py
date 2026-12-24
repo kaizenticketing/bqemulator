@@ -194,3 +194,22 @@ def test_append_may_leave_out_nullable_columns(client: Any, bqemu_server: Emulat
     (response,) = _append(bqemu_server, _rows({"id": ["a"]}))
     assert response.error.code == 0
     assert _run(client, "SELECT id, tz FROM orders_staging") == [{"id": "a", "tz": None}]
+
+
+def test_synchronous_query_reads_the_default_dataset(
+    client: Any, bqemu_server: EmulatorServer
+) -> None:
+    """``jobs.query`` carries ``defaultDataset`` at the top level of its body."""
+    import requests
+
+    _run(client, _TABLE)
+    response = requests.post(
+        f"{bqemu_server.rest_url}/bigquery/v2/projects/{_PROJECT}/queries",
+        json={
+            "query": "SELECT COUNT(*) AS n FROM orders_staging",
+            "defaultDataset": {"datasetId": _DATASET},
+            "useLegacySql": False,
+        },
+        timeout=10,
+    )
+    assert response.json().get("rows") == [{"f": [{"v": "0"}]}], response.text
