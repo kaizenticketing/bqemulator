@@ -117,18 +117,10 @@ PYSEC-2026-3552
 PYSEC-2026-3447
 GHSA-xmj3-9gf7-h52w
 
-# filelock 3.29.4 — dev-tooling only (``virtualenv`` / ``pre-commit`` and
-# ``pip-audit``'s HTTP cache); bqemulator itself never imports it. Every
-# advisory below needs a local attacker able to plant files in the lock
-# directory (symlink / hard-link / marker-file races on ``ReadWriteLock``,
-# the soft locks, and Windows ACL inheritance). The fixes ship only in the
-# 4.x major line, which is adopted through its own reviewed upgrade.
-CVE-2026-112907     # soft-lock marker read by path on Windows
-CVE-2026-112909     # UnixFileLock truncates / chmods a swapped lock file
-CVE-2026-112910     # Windows ignores the ``mode`` argument
-CVE-2026-112913     # ReadWriteLock SQLite side files on Windows
-CVE-2026-112915     # ReadWriteLock loads an attacker-planted schema
-CVE-2026-112935     # soft-lock stale-break inode race
-CVE-2026-112936     # ReadWriteLock follows a planted symlink
-CVE-2026-112939     # soft-lock marker owner record not authenticated
-CVE-2026-112940     # ReadWriteLock /proc/self/fd path re-resolution
+# orjson 3.11.9 — no release fixes these; every version up to 3.13.0 is
+# affected. bqemulator does not import orjson: its JSON goes through the
+# standard library and pydantic, so no request reaches the parser or the
+# serializer below.
+PYSEC-2026-4403     # loads() reuses a cached key on a hash collision
+PYSEC-2026-4405     # loads() reads a released memoryview
+PYSEC-2026-4406     # dumps() writes past the buffer for nested arrays
