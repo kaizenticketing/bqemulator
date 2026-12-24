@@ -163,12 +163,19 @@ def _build_context(
 ) -> _RoutineContext:
     """Construct an isolated V8 context for the given routine."""
     try:
-        from py_mini_racer import MiniRacer
+        from py_mini_racer import MiniRacer, init_mini_racer
     except ImportError as exc:  # pragma: no cover - import guard
         raise JSUDFUnavailableError(
             "JavaScript UDFs require the `mini-racer` extra. "
             "Install with: pip install bqemulator[udf-js]",
         ) from exc
+
+    # V8 starts on the calling thread, never on the short-lived one below:
+    # it guards its pages with a memory protection key, and only the
+    # threads that descend from the one that started it have access. With
+    # V8 started by the first routine's thread, the second routine's - its
+    # sibling - faults on a processor that has protection keys.
+    init_mini_racer(ignore_duplicate_init=True)
 
     # Construct the MiniRacer in a dedicated short-lived thread so
     # py-mini-racer's ``_running_event_loop`` does not pick up an
