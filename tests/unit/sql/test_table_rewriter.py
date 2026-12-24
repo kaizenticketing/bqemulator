@@ -229,3 +229,19 @@ class TestInvalidDatasetId:
     def test_underscore_dataset_id_passes_through(self) -> None:
         result = rewrite_table_refs("SELECT * FROM _prefix_ds.tbl", "proj")
         assert '"proj___prefix_ds"' in result
+
+
+class TestAlterTableActions:
+    """DuckDB takes one ``ALTER TABLE`` action per statement."""
+
+    def test_several_actions_become_several_statements(self) -> None:
+        result = rewrite_table_refs(
+            "ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS a TEXT, ADD COLUMN IF NOT EXISTS b TEXT",
+            "proj",
+        )
+        first, second = result.split(";\n")
+        assert first == 'ALTER TABLE "proj__ds"."t" ADD COLUMN IF NOT EXISTS a TEXT'
+        assert second == 'ALTER TABLE "proj__ds"."t" ADD COLUMN IF NOT EXISTS b TEXT'
+
+    def test_one_action_stays_one_statement(self) -> None:
+        assert ";" not in rewrite_table_refs("ALTER TABLE ds.t ADD COLUMN a TEXT", "proj")

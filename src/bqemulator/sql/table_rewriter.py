@@ -9,8 +9,12 @@ This runs AFTER SQLGlot transpilation and BEFORE DuckDB execution.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from bqemulator.storage.engine import CATALOG_SCHEMA, SNAPSHOTS_SCHEMA
+
+if TYPE_CHECKING:  # pragma: no cover
+    from sqlglot import exp
 
 # Reserved schemas the rewriter must never re-prefix. Matched exactly
 # so a user dataset that *starts* with the reserved prefix still gets
@@ -62,9 +66,26 @@ def rewrite_table_refs(duckdb_sql: str, project_id: str) -> str:
     if _rewrite_schema_qualified_calls(tree, project_id):
         modified = True
 
+    if isinstance(tree, exp.Alter) and len(tree.args.get("actions") or ()) > 1:
+        return _one_statement_per_action(tree)
     if modified:
         return tree.sql(dialect="duckdb")
     return duckdb_sql
+
+
+def _one_statement_per_action(alter: exp.Alter) -> str:
+    """Render *alter* as one ``ALTER TABLE`` per action.
+
+    BigQuery takes a list of actions, such as several ``ADD COLUMN``
+    clauses. DuckDB takes one action per statement and runs the
+    statements in order.
+    """
+    statements = []
+    for action in alter.args["actions"]:
+        statement = alter.copy()
+        statement.set("actions", [action.copy()])
+        statements.append(statement.sql(dialect="duckdb"))
+    return ";\n".join(statements)
 
 
 def _rewrite_table_node(table_node: object, project_id: str) -> bool:

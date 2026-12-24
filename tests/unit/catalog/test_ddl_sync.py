@@ -18,6 +18,7 @@ from bqemulator.catalog.ddl_sync import (
     _detect_catalog_drop,
     _detect_create_schema,
     assert_drop_schema_allowed,
+    sync_altered_table,
     sync_created_schema,
     sync_created_table,
     sync_created_view,
@@ -884,3 +885,55 @@ class TestAssertDropSchemaAllowed:
         await execute_query_job("p", "c", "CREATE TABLE `p.ds.t` (id INT64)", None, ctx)
         await execute_query_job("p", "s", "SELECT 1 AS a;\nDROP SCHEMA `p.ds` CASCADE", None, ctx)
         assert ctx.catalog.get_dataset("p", "ds") is None
+
+
+class TestAlterTable:
+    """``ALTER TABLE`` refreshes the catalog's columns."""
+
+    @staticmethod
+    def _columns(ctx: AppContext) -> dict[str, str]:
+        meta = ctx.catalog.get_table("p", "ds", "t")
+        assert meta is not None
+        return {field.name: field.type for field in meta.schema_.fields}
+
+    async def test_several_added_columns(self, ctx: AppContext) -> None:
+        await execute_query_job("p", "c", "CREATE TABLE `p.ds.t` (id STRING)", None, ctx)
+        sql = "ALTER TABLE `p.ds.t` ADD COLUMN IF NOT EXISTS a STRING, ADD COLUMN b NUMERIC"
+        await execute_query_job("p", "a", sql, None, ctx)
+        assert self._columns(ctx) == {"id": "STRING", "a": "STRING", "b": "NUMERIC"}
+
+    async def test_altered_in_a_script(self, ctx: AppContext) -> None:
+        await execute_query_job("p", "c", "CREATE TABLE `p.ds.t` (id STRING, x STRING)", None, ctx)
+        sql = "ALTER TABLE `p.ds.t` ADD COLUMN y DATE;\nALTER TABLE `p.ds.t` DROP COLUMN x"
+        await execute_query_job("p", "s", sql, None, ctx)
+        assert self._columns(ctx) == {"id": "STRING", "y": "DATE"}
+
+    async def test_descriptions_carry_over(self, ctx: AppContext) -> None:
+        await execute_query_job("p", "c", "CREATE TABLE `p.ds.t` (id STRING)", None, ctx)
+        meta = ctx.catalog.get_table("p", "ds", "t")
+        assert meta is not None
+        (field,) = meta.schema_.fields
+        described = field.model_copy(update={"description": "the key"})
+        schema = meta.schema_.model_copy(update={"fields": (described,)})
+        ctx.catalog.update_table(meta.model_copy(update={"schema_": schema}))
+        await execute_query_job("p", "a", "ALTER TABLE `p.ds.t` ADD COLUMN a STRING", None, ctx)
+        after = ctx.catalog.get_table("p", "ds", "t")
+        assert after is not None
+        assert [f.description for f in after.schema_.fields] == ["the key", None]
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT 1",
+            "ALTER TABLE",
+            "ALTER TABLE `p.ds.missing` ADD COLUMN a STRING",
+            "ALTER TABLE `p.ds.t` RENAME TO u",
+        ],
+    )
+    async def test_other_statements_leave_the_catalog_alone(
+        self, ctx: AppContext, sql: str
+    ) -> None:
+        await execute_query_job("p", "c", "CREATE TABLE `p.ds.t` (id STRING)", None, ctx)
+        before = ctx.catalog.get_table("p", "ds", "t")
+        sync_altered_table(sql, "p", ctx)
+        assert ctx.catalog.get_table("p", "ds", "t") == before

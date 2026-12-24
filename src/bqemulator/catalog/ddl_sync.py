@@ -25,6 +25,11 @@ caller-bound policies on the base table the view reads. Materialized
 views are handled by the versioning DDL manager and are not synced
 here.
 
+Call :func:`sync_altered_table` after a successful ``ALTER TABLE`` that
+adds, drops, renames, or retypes columns. The catalog entry keeps its
+metadata and takes the table's new columns, so ``tables.get``,
+``INFORMATION_SCHEMA``, and the Storage Write API see them.
+
 Call :func:`sync_dropped_object` after a successful ``DROP TABLE``,
 ``DROP VIEW``, or ``DROP SCHEMA`` execution. DuckDB has already
 performed the physical drop by then; this only reconciles the catalog
@@ -64,6 +69,9 @@ if TYPE_CHECKING:  # pragma: no cover
 # Part counts for ``project.dataset.table`` references.
 _PARTS_FULLY_QUALIFIED = 3
 _PARTS_DATASET_QUALIFIED = 2
+
+#: The ``ALTER TABLE`` actions that change a table's columns.
+_COLUMN_ACTIONS = (exp.ColumnDef, exp.Drop, exp.RenameColumn, exp.AlterColumn)
 
 
 def sync_created_table(bq_sql: str, project_id: str, ctx: AppContext) -> None:
@@ -112,6 +120,38 @@ def sync_created_table(bq_sql: str, project_id: str, ctx: AppContext) -> None:
         ctx.catalog.update_table(meta)
     else:
         ctx.catalog.create_table(meta)
+
+
+def sync_altered_table(bq_sql: str, project_id: str, ctx: AppContext) -> None:
+    """Refresh the catalog's columns after a successful ``ALTER TABLE``.
+
+    No-op for any other statement, for an ``ALTER TABLE`` that changes no
+    column (``RENAME TO``, ``SET OPTIONS``), and for a table the catalog
+    does not hold (``ALTER TABLE IF EXISTS`` on a missing table).
+    """
+    target = _detect_column_alter(bq_sql)
+    if target is None:
+        return
+    p_id, d_id, t_id = _split_target(target, project_id)
+    meta = ctx.catalog.get_table(p_id, d_id, t_id) if d_id and t_id else None
+    if meta is None:
+        return
+    # The storage engine holds no column descriptions, so they carry over.
+    descriptions = {field.name: field.description for field in meta.schema_.fields}
+    fields = tuple(
+        field.model_copy(update={"description": descriptions.get(field.name)})
+        for field in _introspect_schema(p_id, d_id, t_id, ctx).fields
+    )
+    now = ctx.clock.now()
+    ctx.catalog.update_table(
+        meta.model_copy(
+            update={
+                "schema_": TableSchema(fields=fields),
+                "last_modified_time": now,
+                "etag": generate_etag(p_id, d_id, t_id, "TABLE", str(now)),
+            },
+        ),
+    )
 
 
 def sync_created_view(bq_sql: str, project_id: str, ctx: AppContext) -> None:
@@ -465,6 +505,19 @@ def _detect_plain_create_table(bq_sql: str) -> exp.Table | None:
     if not isinstance(target, exp.Table):
         return None
     return target
+
+
+def _detect_column_alter(bq_sql: str) -> exp.Table | None:
+    """Return the target of an ``ALTER TABLE`` that changes columns, or ``None``."""
+    try:
+        tree = sqlglot.parse_one(bq_sql, read="bigquery")
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(tree, exp.Alter) or (tree.args.get("kind") or "").upper() != "TABLE":
+        return None
+    if not any(isinstance(action, _COLUMN_ACTIONS) for action in tree.args.get("actions") or ()):
+        return None
+    return tree.this if isinstance(tree.this, exp.Table) else None
 
 
 def _split_target(table: exp.Table, default_project: str) -> tuple[str, str, str]:

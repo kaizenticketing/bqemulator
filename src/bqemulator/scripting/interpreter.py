@@ -29,6 +29,7 @@ from sqlglot import exp
 
 from bqemulator.catalog.ddl_sync import (
     assert_drop_schema_allowed,
+    sync_altered_table,
     sync_created_schema,
     sync_created_table,
     sync_created_view,
@@ -725,6 +726,7 @@ class ScriptInterpreter:
         # outputs in the catalog so a follow-on snapshot / clone / MV
         # finds the source via ``catalog.get_table``.
         sync_created_table(sql, self._project_id, self._ctx)
+        sync_altered_table(sql, self._project_id, self._ctx)
         # ADR 0018 (revised 2026-05-19) — register plain ``CREATE
         # [OR REPLACE] VIEW`` outputs so the row-access rewriter's
         # ``_expand_view`` branch can recurse through the view body

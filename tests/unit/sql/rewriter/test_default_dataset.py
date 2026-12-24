@@ -110,3 +110,29 @@ class TestQualifyUnqualifiedTables:
         # We don't assert exact equality (sqlglot may partially parse
         # some shapes) — just that the function doesn't raise.
         assert isinstance(out, str)
+
+
+class TestTableFunctions:
+    """``CREATE TABLE FUNCTION`` keeps its source text."""
+
+    _FUNCTION = (
+        "CREATE OR REPLACE TABLE FUNCTION `ds.f`(x INT64) AS (\n"
+        "\t-- it's the reader; of one table\n"
+        "\tSELECT a FROM `ds.t` WHERE a = x -- last\n"
+        ")"
+    )
+
+    def _qualify(self, sql: str) -> str:
+        return qualify_unqualified_tables(sql, default_project="proj", default_dataset="ds")
+
+    def test_definition_is_unchanged(self) -> None:
+        assert self._qualify(self._FUNCTION) == self._FUNCTION
+
+    def test_other_statements_beside_it_are_qualified(self) -> None:
+        out = self._qualify(f"{self._FUNCTION};\nSELECT a FROM t;")
+        definition, query = out.split(";\nSELECT")
+        assert definition == self._FUNCTION
+        assert "proj.ds.t" in query
+
+    def test_unreadable_sql_is_unchanged(self) -> None:
+        assert self._qualify("SELECT 'open") == "SELECT 'open"
