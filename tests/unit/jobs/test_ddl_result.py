@@ -401,6 +401,27 @@ class TestExecuteQueryJobDdlResults:
         assert stats["numDmlAffectedRows"] == "2"
         assert "ddlOperationPerformed" not in stats
 
+    async def test_merge_reports_rows_by_action(self, ctx: AppContext) -> None:
+        """MERGE → empty result, the affected rows in total and by action."""
+        await _run(ctx, "dml-1a", "CREATE TABLE `p.ds.t11` (id INT64, v STRING)")
+        await _run(ctx, "dml-1b", "INSERT INTO `p.ds.t11` (id, v) VALUES (1, 'a'), (2, 'b')")
+        stats = await _run(
+            ctx,
+            "dml-1c",
+            "MERGE `p.ds.t11` AS t USING (SELECT 1 AS id, 'c' AS v UNION ALL SELECT 3, 'd' "
+            "UNION ALL SELECT 4, 'e') AS s ON t.id = s.id "
+            "WHEN MATCHED THEN UPDATE SET v = s.v "
+            "WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)",
+        )
+        assert JOB_SCHEMAS["dml-1c"] == []
+        assert JOB_RESULTS["dml-1c"].num_rows == 0
+        assert stats["numDmlAffectedRows"] == "3"
+        assert stats["dmlStats"] == {
+            "insertedRowCount": "2",
+            "updatedRowCount": "1",
+            "deletedRowCount": "0",
+        }
+
     async def test_create_and_drop_schema_return_empty(self, ctx: AppContext) -> None:
         """CREATE SCHEMA / DROP SCHEMA → empty result with CREATE / DROP."""
         create_stats = await _run(ctx, "ddl-10a", "CREATE SCHEMA `p.ds10`")

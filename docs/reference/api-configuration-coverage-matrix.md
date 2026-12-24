@@ -215,6 +215,7 @@ payload.
 | Job `statistics.totalSlotMs` | ❌ No | 🟢 | Real-BQ value; emulator should be 0 |
 | Job `statistics.query.statementType` | ✅ Yes | n/a | Diffed key-by-key via the recorded `job_metadata` block; clients dispatch on this |
 | Job `statistics.query.numDmlAffectedRows` | ✅ Yes | n/a | Diffed via the recorded `job_metadata` block (DML / TRUNCATE fixtures); critical for client correctness |
+| Job `statistics.query.dmlStats` | ❌ No | 🟡 | Rows inserted, updated and deleted, for INSERT / UPDATE / DELETE / MERGE / TRUNCATE; unit-tested, no recording |
 | Job `statistics.query.ddlOperationPerformed` | ✅ Yes | n/a | Diffed via the recorded `job_metadata` block (DDL fixtures); CREATE / DROP / ALTER — clients dispatch on this |
 | Job `statistics.query.referencedTables` | ❌ No | 🟡 | Lineage |
 | Job `statistics.query.schema` | ❌ No (the result schema only is diffed) | 🟡 | Pre-execution schema (dry-run uses this) |
