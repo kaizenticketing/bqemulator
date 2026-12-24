@@ -216,15 +216,21 @@ class CountIfEmptyZeroRule(TranslationRule):
     typed ``CountIf`` node in ``COALESCE(..., 0)`` recovers
     BigQuery's "always-INT64, never NULL" contract; on non-empty
     sources the ``COALESCE`` is a no-op.
+
+    For ``COUNTIF(p) OVER (…)`` the wrap goes around the whole window
+    expression: ``OVER`` must follow the aggregate directly.
     """
 
     name = "COUNTIF_EMPTY_ZERO"
 
     def applies_to(self, node: exp.Expression) -> bool:
-        """Match the typed ``CountIf`` node — unless already wrapped."""
-        if type(node).__name__ != "CountIf":
+        """Match ``CountIf``, or the window over it — unless already wrapped."""
+        aggregate = node.this if isinstance(node, exp.Window) else node
+        if type(aggregate).__name__ != "CountIf":
             return False
         parent = node.parent
+        if isinstance(parent, exp.Window) and parent.this is node:
+            return False
         already_wrapped = (
             isinstance(parent, exp.Coalesce)
             and parent.expressions

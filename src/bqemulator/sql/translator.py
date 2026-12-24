@@ -43,7 +43,9 @@ from bqemulator.sql.rewriter.datetime_helpers import (
 from bqemulator.sql.rewriter.decimal_literals import rewrite_decimal_literals
 from bqemulator.sql.rewriter.division_by_zero import rewrite_division_by_zero
 from bqemulator.sql.rewriter.json_helpers import rewrite_json_helpers
+from bqemulator.sql.rewriter.like_any_unnest import rewrite_like_any_unnest
 from bqemulator.sql.rewriter.numeric_literals import rewrite_numeric_literals
+from bqemulator.sql.rewriter.numeric_types import rewrite_numeric_types
 from bqemulator.sql.rewriter.partition_pseudo_columns import (
     rewrite_partition_pseudo_columns,
 )
@@ -54,13 +56,17 @@ from bqemulator.sql.rewriter.sha512 import rewrite_sha512
 from bqemulator.sql.rewriter.specialized_types import rewrite_specialized_types
 from bqemulator.sql.rewriter.string_helpers import rewrite_string_helpers
 from bqemulator.sql.rewriter.struct_helpers import rewrite_struct_helpers
+from bqemulator.sql.rewriter.struct_projections import rewrite_struct_projections
 from bqemulator.sql.rewriter.timestamp_iso_helpers import (
     rewrite_timestamp_iso_helpers,
 )
+from bqemulator.sql.rewriter.unnest_alias import rewrite_unnest_aliases
 from bqemulator.sql.rewriter.unnest_struct import rewrite_unnest_struct
 from bqemulator.sql.rules import TranslationRule, get_all_rules
 
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Callable
+
     from bqemulator.row_access.identity import CallerIdentity
 
 _log = get_logger(__name__)
@@ -206,20 +212,39 @@ def _type_from_structure(expression: exp.Expression) -> None:
 _TYPE_TAG = "bqemu_type_tag"
 
 
+#: The rewrites :func:`_transpile_to_duckdb` applies to each parsed BigQuery
+#: statement, in order.
+_STATEMENT_REWRITES: tuple[Callable[[exp.Expr], exp.Expr], ...] = (
+    rewrite_datetime_helpers,
+    rewrite_numeric_types,
+    rewrite_unnest_aliases,
+    rewrite_like_any_unnest,
+    rewrite_struct_projections,
+)
+
+
+def _rewrite_statement(statement: exp.Expr) -> exp.Expr:
+    """Apply every rewrite of :data:`_STATEMENT_REWRITES` to *statement*."""
+    for rewrite in _STATEMENT_REWRITES:
+        statement = rewrite(statement)
+    return statement
+
+
 def _transpile_to_duckdb(bq_sql: str) -> list[str]:
     """Transpile BigQuery SQL to one DuckDB SQL string per statement.
 
     Equivalent to ``sqlglot.transpile(bq_sql, read="bigquery",
     write="duckdb")`` except that
     :func:`~bqemulator.sql.rewriter.datetime_helpers.rewrite_datetime_helpers`
-    rewrites each parsed BigQuery statement before DuckDB generation.
-    Those rewrites depend on BigQuery-only AST shapes that neither the
-    DuckDB output nor a BigQuery re-serialisation preserves, so they
-    run on the AST the generator reads. An empty statement yields
+    and the other rewrites of :data:`_STATEMENT_REWRITES` rewrite each
+    parsed BigQuery statement before DuckDB generation. Those rewrites
+    depend on BigQuery-only AST shapes that neither the DuckDB output
+    nor a BigQuery re-serialisation preserves, so they run on the AST
+    the generator reads. An empty statement yields
     ``""``, as in ``sqlglot.transpile``.
     """
     return [
-        _DUCKDB_DIALECT.generate(rewrite_datetime_helpers(statement), copy=False)
+        _DUCKDB_DIALECT.generate(_rewrite_statement(statement), copy=False)
         if statement is not None
         else ""
         for statement in sqlglot.parse(bq_sql, read="bigquery")
