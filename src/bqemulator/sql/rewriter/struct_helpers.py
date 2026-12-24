@@ -33,6 +33,12 @@ transpile unchanged.
 Named structs (``STRUCT(value AS field)``) are left alone — their
 explicit field names should survive the transpile as DuckDB struct
 literals (``{'field': value}``).
+
+A struct with a column in it, ``STRUCT(t.id, t.name)``, is named too:
+BigQuery takes the field's name from the column, and so does SQLGlot's
+transpile. It becomes ``ROW(…)`` only where its position decides — a
+value for a DML target, a projection of a set operation, or an element
+of an array of several structs.
 """
 
 from __future__ import annotations
@@ -77,6 +83,8 @@ def _rewrite_positional_structs(tree: exp.Expression) -> bool:
             continue
         if any(isinstance(child, exp.PropertyEQ) for child in children):
             continue
+        if _takes_names_from_columns(node):
+            continue
         replacement = exp.Anonymous(
             this="ROW",
             expressions=[child.copy() for child in children],
@@ -84,6 +92,18 @@ def _rewrite_positional_structs(tree: exp.Expression) -> bool:
         node.replace(replacement)
         modified = True
     return modified
+
+
+def _takes_names_from_columns(struct: exp.Struct) -> bool:
+    """Whether *struct* names a field after a column, and no other struct decides the names."""
+    if not any(isinstance(child, exp.Column | exp.Dot) for child in struct.expressions):
+        return False
+    if isinstance(struct.parent, exp.Array) and len(struct.parent.expressions) > 1:
+        return False
+    query = struct.find_ancestor(exp.Select, exp.DML)
+    if isinstance(query, exp.Select):
+        return not isinstance(query.parent, exp.SetOperation | exp.DML)
+    return query is None
 
 
 __all__ = ["rewrite_struct_helpers"]

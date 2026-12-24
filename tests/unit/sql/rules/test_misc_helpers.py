@@ -199,6 +199,14 @@ class TestCountIfEmptyZeroRule:
         row = _execute(t, con, "SELECT COUNTIF(v > 0) AS n FROM pos_t")
         assert row == (3,)
 
+    def test_window_counts_per_partition(
+        self, t: SQLTranslator, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        con.execute("CREATE TABLE win_t (k INT64, v INT64)")
+        con.execute("INSERT INTO win_t (k, v) VALUES (1, 5), (1, 6), (2, -1)")
+        sql = "SELECT COUNTIF(v > 0) OVER (PARTITION BY k) AS n FROM win_t ORDER BY k DESC LIMIT 1"
+        assert _execute(t, con, sql) == (0,)
+
 
 class TestFarmFingerprintRule:
     """``FARM_FINGERPRINT`` routes through the Python helper."""

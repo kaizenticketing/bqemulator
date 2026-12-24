@@ -68,6 +68,10 @@ Currently handled:
   ``TIMESTAMP_SECONDS(n)`` is *not* rewritten because SQLGlot transpiles
   it to DuckDB's ``TO_TIMESTAMP(n)`` which already returns TIMESTAMPTZ.
 
+* ``DATETIME(ts, zone_column)`` — SQLGlot reads the second argument as
+  a time of day unless it is a string literal. We rewrite the call to an
+  expression that tells a zone from a time by its value.
+
 LAST_DAY with the other date-part specifiers (``MONTH`` / ``QUARTER``
 / ``YEAR`` / ``ISOYEAR``) is handled correctly by SQLGlot's default
 transpile and is not touched here.
@@ -119,7 +123,8 @@ def rewrite_datetime_helpers(statement: exp.Expr) -> exp.Expr:
     a statement without ``LAST_DAY(..., WEEK)`` /
     ``DATE_TRUNC(..., <date granularity>)`` / ``DATE_ADD`` /
     ``DATE_SUB`` / ``DATE_FROM_UNIX_DATE`` / ``TIMESTAMP_MICROS`` /
-    ``TIMESTAMP_MILLIS`` comes back unchanged.
+    ``TIMESTAMP_MILLIS`` / ``DATETIME(x, <column>)`` comes back
+    unchanged.
     """
     for rewrite in _DATETIME_REWRITE_PASSES:
         rewrite(statement)
@@ -327,6 +332,36 @@ def _name(node: exp.Expression) -> str:
     return node.name or str(node.this or "")
 
 
+def _rewrite_datetime_zone_expression(tree: exp.Expr) -> None:
+    """Rewrite ``DATETIME(x, y)`` when only the value of ``y`` tells its meaning.
+
+    BigQuery overloads the call: ``DATETIME(timestamp, 'zone')`` and
+    ``DATETIME(date, time)``. SQLGlot recognises a zone only in a string
+    literal and reads every other ``y`` as a time of day, so a zone in a
+    column fails to convert. A column's type is not known here, so the
+    replacement reads ``y`` as a time when it is one, and as a zone
+    otherwise. Calls whose ``y`` is a literal or typed as a time are left
+    to the SQLGlot transpile.
+    """
+    for node in reversed(list(tree.find_all(exp.Datetime))):
+        zone_or_time = node.args.get("expression")
+        if not isinstance(zone_or_time, exp.Column | exp.Dot):
+            continue
+        text = exp.cast(zone_or_time.copy(), exp.DType.TEXT)
+        time = exp.TryCast(this=text, to=exp.DataType.build("TIME"))
+        in_zone = exp.AtTimeZone(
+            this=exp.cast(node.this.copy(), exp.DType.TIMESTAMPTZ),
+            zone=text.copy(),
+        )
+        on_date = exp.Add(this=exp.cast(node.this.copy(), exp.DType.DATE), expression=time.copy())
+        node.replace(
+            exp.Case(
+                ifs=[exp.If(this=exp.Is(this=time, expression=exp.Null()), true=in_zone)],
+                default=on_date,
+            )
+        )
+
+
 #: The passes :func:`rewrite_datetime_helpers` applies, in order. Each
 #: targets a distinct BigQuery node type, so the order does not affect
 #: the outcome.
@@ -335,6 +370,7 @@ _DATETIME_REWRITE_PASSES: tuple[Callable[[exp.Expr], None], ...] = (
     _rewrite_date_trunc,
     _rewrite_date_function_results,
     _rewrite_timestamp_micros_millis,
+    _rewrite_datetime_zone_expression,
 )
 
 

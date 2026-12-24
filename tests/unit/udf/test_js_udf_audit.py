@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
+import threading
 
+import py_mini_racer
 import pytest
 import pytest_asyncio
 
@@ -172,6 +174,33 @@ class TestIdempotentReregister:
         rt.materialize(r2, engine)
         (result,) = engine.execute("SELECT p__ds__dup(10)").fetchone()
         assert result == 12
+
+
+class TestV8Start:
+    def test_v8_starts_on_the_calling_thread(
+        self,
+        engine: DuckDBEngine,
+        ephemeral_settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """V8 starts on the thread that every routine's constructor thread descends from."""
+        started_on: list[int] = []
+        start = py_mini_racer.init_mini_racer
+
+        def _start(*, ignore_duplicate_init: bool) -> object:
+            started_on.append(threading.get_ident())
+            return start(ignore_duplicate_init=ignore_duplicate_init)
+
+        monkeypatch.setattr(py_mini_racer, "init_mini_racer", _start)
+        rt = JavaScriptUDFRuntime(
+            cpu_timeout_ms=ephemeral_settings.udf_js_timeout_ms,
+            memory_limit_bytes=ephemeral_settings.udf_js_memory_bytes,
+        )
+        rt.materialize(_routine("first"), engine)
+        rt.materialize(_routine("second"), engine)
+
+        assert started_on == [threading.get_ident()] * 2
+        assert engine.execute("SELECT p__ds__first(1), p__ds__second(2)").fetchone() == (1, 2)
 
 
 class TestErrorRaising:

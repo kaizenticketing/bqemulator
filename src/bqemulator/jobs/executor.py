@@ -18,6 +18,7 @@ import pyarrow as pa
 
 from bqemulator.catalog.ddl_sync import (
     assert_drop_schema_allowed,
+    sync_altered_table,
     sync_created_schema,
     sync_created_table,
     sync_created_view,
@@ -42,6 +43,11 @@ from bqemulator.jobs.ddl_result import (
     ddl_operation_for,
     ddl_result_schema_fields,
     resolve_ddl_operation,
+)
+from bqemulator.jobs.dml_stats import (
+    MERGE_ACTION_COLUMN,
+    build_dml_stats,
+    returning_merge_actions,
 )
 from bqemulator.jobs.error_mapper import translate_runtime_error
 from bqemulator.jobs.orc_reader import read_orc_to_arrow
@@ -429,8 +435,9 @@ async def execute_query_job(
     # propagate TableDataChanged so dependent MVs flip stale.
     await _capture_dml_snapshots(project_id, bq_sql, ctx)
 
+    duckdb_result = arrow_table
     arrow_table, num_dml_affected_rows, ddl_schema_fields = _finalize_statement_result(
-        arrow_table,
+        duckdb_result,
         statement_type,
         bq_sql=bq_sql,
         project_id=project_id,
@@ -448,6 +455,7 @@ async def execute_query_job(
         total_rows=arrow_table.num_rows,
         statement_type=statement_type,
         num_dml_affected_rows=num_dml_affected_rows,
+        dml_stats=build_dml_stats(duckdb_result, statement_type, num_dml_affected_rows),
         ddl_operation=ddl_operation,
     )
     if is_scripted:
@@ -700,7 +708,8 @@ async def _run_query_body(
     route through dedicated managers and are not synced here.
     ``CREATE SCHEMA`` is synced first so a table created in a SQL-only
     dataset finds its dataset already registered (``sync_created_table``
-    also auto-registers a missing dataset as a fallback). It then syncs
+    also auto-registers a missing dataset as a fallback). A column
+    change by ``ALTER TABLE`` refreshes the table's catalog entry. It then syncs
     ``DROP TABLE/VIEW/SCHEMA`` by removing the dropped object from the
     catalog (``sync_dropped_object``) so the relation or dataset
     disappears from those same surfaces, matching BigQuery.
@@ -717,6 +726,7 @@ async def _run_query_body(
     )
     sync_created_schema(bq_sql, project_id, ctx)
     sync_created_table(bq_sql, project_id, ctx)
+    sync_altered_table(bq_sql, project_id, ctx)
     sync_created_view(bq_sql, project_id, ctx)
     sync_dropped_object(bq_sql, project_id, ctx)
     return arrow_table
@@ -820,6 +830,7 @@ def _build_query_statistics(
     total_rows: int,
     statement_type: str,
     num_dml_affected_rows: int | None,
+    dml_stats: dict[str, str] | None = None,
     ddl_operation: str | None = None,
     export_statistics: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
@@ -828,8 +839,9 @@ def _build_query_statistics(
     Always populates ``cacheHit=False`` (the emulator has no query
     cache, so real BigQuery's `False`-by-default is what every fresh
     query returns). ``statementType`` is omitted when the classifier
-    returned ``""`` (unparseable). ``numDmlAffectedRows`` is included
-    only for DML statements. ``ddlOperationPerformed`` carries the
+    returned ``""`` (unparseable). ``numDmlAffectedRows`` and
+    ``dmlStats`` (from :func:`bqemulator.jobs.dml_stats.build_dml_stats`)
+    are included only for DML statements. ``ddlOperationPerformed`` carries the
     caller-resolved operation when ``ddl_operation`` is given (the
     main query path resolves CREATE / REPLACE / SKIP / DROP against
     pre-execution target existence); otherwise it falls back to the
@@ -859,6 +871,8 @@ def _build_query_statistics(
             query_stats["ddlOperationPerformed"] = ddl_op
     if num_dml_affected_rows is not None:
         query_stats["numDmlAffectedRows"] = str(num_dml_affected_rows)
+    if dml_stats is not None:
+        query_stats["dmlStats"] = dml_stats
     if export_statistics is not None:
         file_count, exported_rows = export_statistics
         query_stats["totalPartitionsProcessed"] = "0"
@@ -896,6 +910,8 @@ async def _run_single_sql(
         # ValidationError from rewrite_table_refs is a pre-execution
         # domain error that must be shaped by translate_runtime_error.
         duckdb_sql = rewrite_table_refs(translated_sql, project_id)
+        if classify_statement_type(bq_sql) == "MERGE":
+            duckdb_sql = returning_merge_actions(duckdb_sql)
         duckdb_sql, param_values = bind_parameters(duckdb_sql, query_params)
         return ctx.engine.fetch_arrow(duckdb_sql, param_values or None)
     except DomainError as exc:
@@ -3119,9 +3135,12 @@ def _extract_dml_affected_rows(arrow_table: pa.Table) -> int:
 
     DuckDB's INSERT / UPDATE / DELETE / MERGE result is a single-row
     table with one column named ``Count`` whose value is the number
-    of affected rows. Returns 0 when the table doesn't match that
-    shape (defensive — caller decides what to do with 0).
+    of affected rows. A MERGE run with ``RETURNING merge_action`` has
+    one row per affected row instead. Returns 0 when the table doesn't
+    match either shape (defensive — caller decides what to do with 0).
     """
+    if MERGE_ACTION_COLUMN in arrow_table.column_names:
+        return arrow_table.num_rows
     if arrow_table.num_columns == 0 or arrow_table.num_rows == 0:
         return 0
     first_col = arrow_table.column_names[0]

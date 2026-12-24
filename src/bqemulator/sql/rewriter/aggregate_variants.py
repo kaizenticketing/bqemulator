@@ -86,10 +86,13 @@ def _filter_target(agg_operand: exp.Expression) -> exp.Expression:
 
     The aggregate may wrap its operand in an :class:`exp.Order` (when an
     ``ORDER BY`` follows the value). We need the bare value so the
-    ``IS NOT NULL`` filter matches what the aggregate is summing.
+    ``IS NOT NULL`` filter matches what the aggregate is summing. A
+    ``DISTINCT`` in front of the value is not part of it either.
     """
     if isinstance(agg_operand, exp.Order):
-        return agg_operand.this
+        agg_operand = agg_operand.this
+    if isinstance(agg_operand, exp.Distinct) and len(agg_operand.expressions) == 1:
+        return agg_operand.expressions[0]
     return agg_operand
 
 

@@ -28,12 +28,25 @@ inner ``products`` would actually resolve to the default-dataset
 table — this is a CTE-shadowing edge case BigQuery handles by lexical
 scoping, which we replicate by NOT qualifying inside a CTE definition
 that shadows the name.
+
+``CREATE TABLE FUNCTION`` is passed through as written. SQLGlot's
+BigQuery grammar has no table functions: it reads one as a scalar
+function and drops the ``TABLE`` keyword on output. BigQuery does not
+apply the default dataset inside a function body, so there is nothing to
+qualify.
 """
 
 from __future__ import annotations
 
+import re
+
 import sqlglot
 from sqlglot import expressions as exp
+from sqlglot.tokenizer_core import Token, TokenType
+
+_CREATE_TABLE_FUNCTION_RE = re.compile(
+    r"CREATE\s+(?:OR\s+REPLACE\s+)?TABLE\s+FUNCTION\s", re.IGNORECASE
+)
 
 
 def qualify_unqualified_tables(
@@ -62,14 +75,34 @@ def qualify_unqualified_tables(
         return bq_sql
 
     try:
-        statements = sqlglot.parse(bq_sql, read="bigquery")
-    except sqlglot.errors.ParseError:
+        rewritten = [
+            _qualify_statement(text, default_project, default_dataset)
+            for text in _split_statements(bq_sql)
+        ]
+    except sqlglot.errors.SqlglotError:
         # If the SQL doesn't parse, leave it untouched — the downstream
         # translator will surface the parse error with the right shape.
         return bq_sql
+    return ";\n".join(rewritten)
 
+
+def _split_statements(bq_sql: str) -> list[str]:
+    """Return the source text of each non-empty statement of *bq_sql*."""
+    statements: list[list[Token]] = [[]]
+    for token in sqlglot.tokenize(bq_sql, read="bigquery"):
+        if token.token_type is TokenType.SEMICOLON:
+            statements.append([])
+        else:
+            statements[-1].append(token)
+    return [bq_sql[tokens[0].start : tokens[-1].end + 1] for tokens in statements if tokens]
+
+
+def _qualify_statement(bq_sql: str, default_project: str, default_dataset: str) -> str:
+    """Qualify the bare table references of one statement."""
+    if _CREATE_TABLE_FUNCTION_RE.match(bq_sql):
+        return bq_sql
     rewritten: list[str] = []
-    for statement in statements:
+    for statement in sqlglot.parse(bq_sql, read="bigquery"):
         if statement is None:
             continue
         cte_names = _collect_cte_names(statement)

@@ -64,6 +64,12 @@ def quoted_table_ref(project_id: str, dataset_id: str, table_id: str) -> str:
     return f'{quoted_schema(project_id, dataset_id)}."{validated_table}"'
 
 
+def quoted_column(name: str) -> str:
+    """Return a column name double-quoted, with any embedded quote doubled."""
+    escaped = name.replace('"', '""')
+    return f'"{escaped}"'
+
+
 def register_name(name: str) -> str:
     """Validate a DuckDB ``register()`` name and return it unchanged.
 
@@ -76,6 +82,7 @@ def register_name(name: str) -> str:
 
 
 __all__ = [
+    "quoted_column",
     "quoted_schema",
     "quoted_table_ref",
     "register_name",

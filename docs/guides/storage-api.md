@@ -92,6 +92,8 @@ stream = write_client.create_write_stream(
 | Duplicate offset on COMMITTED/PENDING/BUFFERED | `AppendRowsResponse.error.code = ALREADY_EXISTS` |
 | Gap offset (offset > next_offset) | `AppendRowsResponse.error.code = OUT_OF_RANGE` |
 | Append after Finalize | `AppendRowsResponse.error.code = FAILED_PRECONDITION` |
+| Arrow writer schema with a field the table lacks | `AppendRowsResponse.error.code = INVALID_ARGUMENT`, with a `StorageError` detail of `SCHEMA_MISMATCH_EXTRA_FIELDS` |
+| Arrow type that BigQuery does not document for the column, or `NULL` in a `REQUIRED` or `REPEATED` column | `AppendRowsResponse.error.code = INVALID_ARGUMENT` |
 | Invalid stream name / missing table | gRPC `INVALID_ARGUMENT` / `NOT_FOUND` |
 | Commit non-finalized PENDING stream | `stream_errors[...].code = INVALID_STREAM_STATE` |
 

@@ -236,6 +236,9 @@ async def query(
 
         bq_sql = rewrite_legacy_to_standard(bq_sql)
 
+    # ``jobs.query`` has ``defaultDataset`` at the top level of its body.
+    bq_sql = _apply_default_dataset(bq_sql, body, request_project_id=project_id)
+
     job_id = f"bqemu_{uuid4().hex[:12]}"
 
     if dry_run:

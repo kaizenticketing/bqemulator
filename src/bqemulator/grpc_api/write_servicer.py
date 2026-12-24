@@ -38,8 +38,13 @@ import grpc
 
 from bqemulator.domain.errors import ValidationError
 from bqemulator.observability.logging_ import get_logger
-from bqemulator.storage.sql_identifiers import quoted_table_ref, register_name
+from bqemulator.storage.sql_identifiers import quoted_column, quoted_table_ref, register_name
 from bqemulator.streaming.arrow_deserializer import deserialize_arrow_rows
+from bqemulator.streaming.arrow_schema_check import (
+    ExtraFieldsError,
+    check_rows,
+    check_writer_schema,
+)
 from bqemulator.streaming.proto_deserializer import (
     ProtoRowDecoder,
     proto_rows_to_arrow_table,
@@ -60,7 +65,7 @@ if TYPE_CHECKING:
     import pyarrow as pa
 
     from bqemulator.api.dependencies import AppContext
-    from bqemulator.catalog.models import TableMeta
+    from bqemulator.catalog.models import TableFieldSchema, TableMeta
 
 _log = get_logger(__name__)
 
@@ -88,10 +93,20 @@ def _table_arrow_schema(table_meta: TableMeta) -> pa.Schema:
     """Build a pyarrow schema for the target table from catalog metadata."""
     from bqemulator.api.routes.tabledata import _build_arrow_schema
 
-    fields_raw = [
-        {"name": f.name, "type": f.type, "mode": f.mode} for f in table_meta.schema_.fields
-    ]
-    return _build_arrow_schema(fields_raw)
+    return _build_arrow_schema([_raw_field(field) for field in table_meta.schema_.fields])
+
+
+def _raw_field(field: TableFieldSchema) -> dict[str, Any]:
+    """Render a catalog field, and the fields nested in it, in the REST shape."""
+    raw: dict[str, Any] = {
+        "name": field.name,
+        "type": field.type,
+        "mode": field.mode,
+        "fields": [_raw_field(nested) for nested in field.fields],
+    }
+    if field.range_element_type is not None:
+        raw["rangeElementType"] = {"type": field.range_element_type.type}
+    return raw
 
 
 def _proto_to_grpc_status(status: AppendStatus) -> grpc.StatusCode:
@@ -506,7 +521,11 @@ class BigQueryWriteHandler(grpc.GenericRpcHandler):
                     target_schema,
                 )
             except ValueError as exc:
-                yield _error_response(bound_stream.name, str(exc))
+                yield _error_response(
+                    bound_stream.name,
+                    str(exc),
+                    extra_fields=isinstance(exc, ExtraFieldsError),
+                )
                 continue
 
             # proto-plus auto-unwraps Int64Value → int; presence is tracked
@@ -529,11 +548,13 @@ class BigQueryWriteHandler(grpc.GenericRpcHandler):
         """Return the current bound context or rebind to ``stream_name``.
 
         Returns ``None`` to signal a terminal error (``context`` already
-        carries the gRPC status code). Real BigQuery requires a single
-        stream per connection, but we rebind defensively if the client
-        switches streams mid-stream.
+        carries the gRPC status code). Only the first request of a
+        connection has to name the stream, so an empty name means the
+        bound one. Real BigQuery requires a single stream per connection,
+        but we rebind defensively if the client switches streams
+        mid-stream.
         """
-        if bound_ctx is not None and bound_ctx[0].name == stream_name:
+        if bound_ctx is not None and stream_name in ("", bound_ctx[0].name):
             return bound_ctx
         return self._bind_stream_to_target(stream_name, context)
 
@@ -643,12 +664,14 @@ class BigQueryWriteHandler(grpc.GenericRpcHandler):
             stream.table_id,
         )
         reg_name = register_name(f"__bqemu_write_{uuid4().hex[:12]}")
+        # By name: a column added since the connection was opened is NULL.
+        columns = ", ".join(quoted_column(name) for name in rows.column_names)
 
         with self._write_lock:
             self._ctx.engine.connection.register(reg_name, rows)
             try:
                 self._ctx.engine.execute(
-                    f"INSERT INTO {target_ref} SELECT * FROM {reg_name}",
+                    f"INSERT INTO {target_ref} ({columns}) SELECT * FROM {reg_name}",
                 )
             finally:
                 self._ctx.engine.connection.unregister(reg_name)
@@ -722,9 +745,10 @@ def _rows_for_request(
             )
         record_batch = bytes(arrow_data.rows.serialized_record_batch)
         rows_table = deserialize_arrow_rows(arrow_schema_bytes, record_batch)
-        # Ensure the columns line up with the target table schema. Missing
-        # columns become NULL; extra columns are ignored (parity with BQ's
-        # "best-effort" coercion).
+        check_writer_schema(rows_table.schema, target_schema)
+        check_rows(rows_table, target_schema)
+        # Put the columns in the target table's order. Missing columns
+        # become NULL.
         rows_table = _align_to_target(rows_table, target_schema)
         return rows_table, proto_decoder, arrow_schema_bytes
 
@@ -838,20 +862,37 @@ def _error_response(
     stream_name: str,
     detail: str,
     status_code: grpc.StatusCode = grpc.StatusCode.INVALID_ARGUMENT,
+    *,
+    extra_fields: bool = False,
 ) -> bytes:
     """Return an AppendRowsResponse with the error field populated.
 
     Client libraries surface this as ``AppendRowsResponse.error`` — the
     connection stays open so subsequent rows can still be sent.
+    *extra_fields* adds a ``StorageError`` detail with the code
+    ``SCHEMA_MISMATCH_EXTRA_FIELDS``.
     """
     from google.cloud.bigquery_storage_v1 import types
+    from google.protobuf import any_pb2
     from google.rpc import status_pb2
 
+    details = []
+    if extra_fields:
+        detail_message = any_pb2.Any()
+        detail_message.Pack(
+            types.StorageError.pb()(
+                code=types.StorageError.StorageErrorCode.SCHEMA_MISMATCH_EXTRA_FIELDS,
+                entity=stream_name,
+                error_message=detail,
+            ),
+        )
+        details.append(detail_message)
     response = types.AppendRowsResponse(
         write_stream=stream_name,
         error=status_pb2.Status(
             code=status_code.value[0],
             message=detail,
+            details=details,
         ),
     )
     return types.AppendRowsResponse.serialize(response)
